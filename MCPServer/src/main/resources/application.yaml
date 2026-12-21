@@ -1,0 +1,17 @@
+server:
+  port: 8080
+  address: 127.0.0.1
+
+wiki:
+  articles:
+    directory: ./wiki-data
+
+spring:
+  application:
+    name: MCPServer
+  ai:
+    mcp:
+      server:
+        name: wiki-server
+        protocol: STREAMABLE
+        type: SYNC

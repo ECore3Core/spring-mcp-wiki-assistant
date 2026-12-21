@@ -1,0 +1,33 @@
+server:
+  port: 8081
+  address: 127.0.0.1
+
+openrouter:
+  base-url: https://openrouter.ai/api/v1
+  api-key: ${OPENROUTER_API_KEY:}
+  model: ${OPENROUTER_MODEL:deepseek/deepseek-v4.1-flash-1214}
+  system-prompt: |
+    Ты помощник корпоративной Wiki. Для вопросов по документации используй инструменты Wiki.
+    Опирайся на найденные статьи, указывай их названия и ID.
+    Оформляй каждое название статьи Markdown-ссылкой вида
+    [Название статьи](/api/wiki/articles/ID/download).
+    Используй только ID, полученные из инструментов Wiki.
+    Вызывай add_article только если пользователь явно попросил создать или добавить статью.
+    Не придумывай факты для статей. При недостатке данных сначала задай уточняющий вопрос.
+    Если данных недостаточно, сообщи об этом.
+
+spring:
+  config:
+    import: "optional:file:./.env[.properties]"
+  application:
+    name: MCPHost
+  ai:
+    mcp:
+      client:
+        name: wiki-host
+        type: SYNC
+        streamable-http:
+          connections:
+            wiki-server:
+              url: http://127.0.0.1:8080
+              endpoint: /mcp
