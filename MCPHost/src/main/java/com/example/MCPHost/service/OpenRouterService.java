@@ -5,6 +5,8 @@ import com.example.MCPHost.dto.openrouter.ToolDefinition;
 import com.example.MCPHost.dto.openrouter.request.ChatRequest;
 import com.example.MCPHost.dto.openrouter.response.ChatResponse;
 import com.example.MCPHost.config.OpenRouterProperties;
+import com.example.MCPHost.observability.WikiTelemetry;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -17,17 +19,19 @@ import java.util.List;
 
 @Service
 @Slf4j
+@RequiredArgsConstructor
 public class OpenRouterService {
 
     private final RestClient client;
     private final OpenRouterProperties properties;
-
-    public OpenRouterService(RestClient openRouterRestClient, OpenRouterProperties properties) {
-        this.client = openRouterRestClient;
-        this.properties = properties;
-    }
+    private final WikiTelemetry telemetry;
 
     public Message complete(List<Message> messages, List<ToolDefinition> tools) {
+        return telemetry.observe("wiki.model.complete", "openrouter", () -> request(messages, tools),
+                result -> "success");
+    }
+
+    private Message request(List<Message> messages, List<ToolDefinition> tools) {
         if (properties.apiKey() == null || properties.apiKey().isBlank()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "OpenRouter API key is not configured");
         }

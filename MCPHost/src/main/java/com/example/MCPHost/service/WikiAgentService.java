@@ -12,9 +12,11 @@ import com.example.MCPHost.dto.wiki.ArticleCreateRequest;
 import com.example.MCPHost.dto.harness.ToolExecutionResult;
 import com.example.MCPHost.exception.InvalidModelResponseException;
 import com.example.MCPHost.exception.InvalidQuestionException;
+import com.example.MCPHost.observability.WikiTelemetry;
 import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -38,15 +40,19 @@ public class WikiAgentService {
     private final AgentProperties agentProperties;
     private final ToolPolicy toolPolicy;
     private final Validator validator;
+    private final WikiTelemetry telemetry;
 
     public AskResponse ask(String question) {
+        return telemetry.observe("wiki.agent.run", "ask", () -> run(question),
+                result -> result.proposedArticle() == null ? "success" : "proposal");
+    }
+
+    private AskResponse run(String question) {
         if (question == null || question.isBlank()) {
             throw new InvalidQuestionException();
         }
         AgentRunBudget budget = new AgentRunBudget(agentProperties);
-        String runId = UUID.randomUUID().toString();
         int round = 0;
-        log.info("Agent run {} started", runId);
         var descriptions = wiki.listTools().stream()
                 .filter(tool -> toolPolicy.isAllowed(tool.name()))
                 .toList();
@@ -66,24 +72,27 @@ public class WikiAgentService {
         while (true) {
             budget.beforeModelCall();
             round++;
-            log.info("Agent run {}: model call {}", runId, round);
+            log.atInfo().addKeyValue("event", "agent.round.started")
+                    .addKeyValue("round", round).log("Agent round started");
             Message reply = openRouter.complete(messages, tools);
             budget.checkTime();
-            log.info("Agent run {}: model call {} returned {} tool calls, text present: {}",
-                    runId, round, reply.toolCalls() == null ? 0 : reply.toolCalls().size(),
-                    reply.content() != null && !reply.content().isBlank());
+            log.atInfo().addKeyValue("event", "agent.model.response")
+                    .addKeyValue("round", round)
+                    .addKeyValue("toolCalls", reply.toolCalls() == null ? 0 : reply.toolCalls().size())
+                    .addKeyValue("hasText", reply.content() != null && !reply.content().isBlank())
+                    .log("Model response received");
             if (reply.toolCalls() == null || reply.toolCalls().isEmpty()) {
                 if (reply.content() == null || reply.content().isBlank()) {
-                    log.warn("Agent run {}: model returned neither text nor tool calls", runId);
+                    log.warn("Model returned neither text nor tool calls");
                     throw new InvalidModelResponseException("Model returned no answer");
                 }
-                return new AskResponse(question, reply.content(), null);
+                return new AskResponse(question, reply.content(), null, null);
             }
             budget.checkToolBatch(reply.toolCalls().size());
             for (ToolCall call : reply.toolCalls()) {
                 if (call == null || call.id() == null || call.function() == null
                         || call.function().name() == null) {
-                    log.warn("Agent run {}: model returned invalid tool call metadata", runId);
+                    log.warn("Model returned invalid tool call metadata");
                     throw new InvalidModelResponseException("Invalid tool call");
                 }
             }
@@ -93,10 +102,14 @@ public class WikiAgentService {
                 ToolExecutionResult result = execute(call.function(), allowed);
                 budget.checkTime();
                 if (result.proposedArticle() != null) {
-                    return new AskResponse(question,
-                            "Подготовлен черновик. Проверьте содержимое и подтвердите создание статьи. "
-                                    + "Статья пока не сохранена. За один вопрос предлагается одна статья.",
-                            result.proposedArticle());
+                    String proposalId = UUID.randomUUID().toString();
+                    try (var scope = MDC.putCloseable("proposalId", proposalId)) {
+                        telemetry.articleAction("proposed");
+                        return new AskResponse(question,
+                                "Подготовлен черновик. Проверьте содержимое и подтвердите создание статьи. "
+                                        + "Статья пока не сохранена. За один вопрос предлагается одна статья.",
+                                result.proposedArticle(), proposalId);
+                    }
                 }
                 messages.add(Message.toolResult(call.id(), result.content()));
             }
@@ -104,6 +117,11 @@ public class WikiAgentService {
     }
 
     private ToolExecutionResult execute(ToolCall.Function function, Set<String> allowed) {
+        return telemetry.observe("wiki.agent.tool", telemetry.toolName(function.name()),
+                () -> executeTool(function, allowed), ToolExecutionResult::outcome);
+    }
+
+    private ToolExecutionResult executeTool(ToolCall.Function function, Set<String> allowed) {
         if (!allowed.contains(function.name()) || !toolPolicy.isAllowed(function.name())) {
             return toolError("Tool is unknown or disabled by host policy");
         }
@@ -128,15 +146,17 @@ public class WikiAgentService {
                 if (!validator.validate(article).isEmpty()) {
                     return toolError("Invalid article: use a lowercase hyphenated ID, a single-line title and non-empty content");
                 }
-                return new ToolExecutionResult(null, article);
+                return new ToolExecutionResult(null, article, "awaiting_confirmation");
             }
-            return new ToolExecutionResult(json.writeValueAsString(wiki.invoke(function.name(), arguments)), null);
+            var result = wiki.invoke(function.name(), arguments);
+            return new ToolExecutionResult(json.writeValueAsString(result), null,
+                    result.error() ? "tool_error" : "success");
         } catch (IllegalArgumentException ex) {
             return toolError(ex.getMessage());
         }
     }
 
     private ToolExecutionResult toolError(String message) {
-        return new ToolExecutionResult(json.writeValueAsString(Map.of("error", message)), null);
+        return new ToolExecutionResult(json.writeValueAsString(Map.of("error", message)), null, "tool_error");
     }
 }

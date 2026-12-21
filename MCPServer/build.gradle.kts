@@ -21,6 +21,9 @@ extra["springAiVersion"] = "2.1.1"
 
 dependencies {
 	implementation("org.springframework.boot:spring-boot-starter-webmvc")
+	implementation("org.springframework.boot:spring-boot-starter-actuator")
+	implementation("org.springframework.boot:spring-boot-starter-opentelemetry")
+	runtimeOnly("io.micrometer:micrometer-registry-prometheus")
 	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1")
 	implementation("org.springframework.ai:spring-ai-starter-mcp-server-webmvc")
 	compileOnly("org.projectlombok:lombok")

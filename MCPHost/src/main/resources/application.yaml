@@ -2,6 +2,40 @@ server:
   port: 8081
   address: 127.0.0.1
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,prometheus
+  tracing:
+    sampling:
+      probability: 1.0
+    export:
+      otlp:
+        enabled: false
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: http://localhost:4318/v1/traces
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        "wiki.agent.run": true
+        "wiki.model.complete": true
+        "wiki.mcp.call": true
+
+logging:
+  structured:
+    format:
+      console: ecs
+
 wiki:
   mcp-resilience:
     read-attempts: 2

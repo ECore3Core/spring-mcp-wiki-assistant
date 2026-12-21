@@ -79,7 +79,9 @@
   async function responseError(response) {
     const problem = await response.json().catch(() => null);
     const detail = problem?.detail || problem?.message || 'HTTP ' + response.status;
-    return new Error(detail + (problem?.errorId ? ' [errorId: ' + problem.errorId + ']' : ''));
+    const ids = ['errorId', 'requestId', 'traceId']
+      .filter(key => problem?.[key]).map(key => key + ': ' + problem[key]);
+    return new Error(detail + (ids.length ? ' [' + ids.join(', ') + ']' : ''));
   }
 
   function addBubble(role, text, downloadable = false) {
@@ -112,12 +114,13 @@
     return bubble;
   }
 
-  function showArticleProposal(article) {
+  function showArticleProposal(article, proposalId) {
     const bubble = addBubble('assistant', 'Проверь черновик перед созданием статьи.');
     bubble.classList.add('proposal');
     const body = bubble.querySelector('.text');
     const id = document.createElement('p');
     id.textContent = 'ID: ' + article.id;
+    if (proposalId) bubble.dataset.proposalId = proposalId;
     const preview = document.createElement('pre');
     preview.textContent = '# ' + article.title + '\n\n' + article.content;
     body.append(id, preview);
@@ -147,7 +150,7 @@
       try {
         const response = await fetch('/api/wiki/articles', {
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
+          headers: {'Content-Type': 'application/json', ...(proposalId ? {'X-Proposal-Id': proposalId} : {})},
           body: JSON.stringify(article)
         });
         if (!response.ok) {
@@ -188,8 +191,18 @@
       }
       const data = await response.json();
       pending.remove();
-      addBubble('assistant', data.answer, true);
-      if (data.proposedArticle) showArticleProposal(data.proposedArticle);
+      const answer = addBubble('assistant', data.answer, true);
+      const requestId = response.headers.get('X-Request-Id');
+      const traceId = response.headers.get('X-Trace-Id');
+      const diagnostics = document.createElement('small');
+      diagnostics.textContent = [requestId ? 'requestId: ' + requestId : '', traceId ? 'traceId: ' + traceId : '']
+        .filter(Boolean).join(' · ');
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Диагностика запроса';
+      details.append(summary, diagnostics);
+      answer.append(details);
+      if (data.proposedArticle) showArticleProposal(data.proposedArticle, data.proposalId);
     } catch (error) {
       pending.querySelector('.text').textContent = 'Не удалось получить ответ: ' + error.message;
       pending.querySelector('.text').classList.add('error');

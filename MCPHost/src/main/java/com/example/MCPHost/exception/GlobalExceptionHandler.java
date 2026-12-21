@@ -1,6 +1,10 @@
 package com.example.MCPHost.exception;
 
 import lombok.extern.slf4j.Slf4j;
+import lombok.RequiredArgsConstructor;
+import com.example.MCPHost.observability.WikiTelemetry;
+import io.micrometer.tracing.Tracer;
+import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
@@ -18,10 +22,15 @@ import java.util.UUID;
 @RestControllerAdvice
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @Slf4j
+@RequiredArgsConstructor
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+
+    private final WikiTelemetry telemetry;
+    private final Tracer tracer;
 
     @ExceptionHandler(AgentLimitExceededException.class)
     public ResponseEntity<Object> handleAgentLimit(AgentLimitExceededException ex, WebRequest request) {
+        telemetry.limit(ex.getLimitType().name().toLowerCase(java.util.Locale.ROOT));
         HttpStatus status = ex.getLimitType() == AgentLimitType.DURATION
                 ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY;
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, ex.getMessage());
@@ -77,10 +86,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         String errorId = UUID.randomUUID().toString();
         if (response.getBody() instanceof ProblemDetail problem) {
             problem.setProperty("errorId", errorId);
+            problem.setProperty("requestId", MDC.get("requestId"));
+            if (tracer.currentSpan() != null) {
+                problem.setProperty("traceId", tracer.currentSpan().context().traceId());
+            }
         }
-        log.warn("HTTP error: errorId={}, status={}, exception={}, cause={}", errorId, status.value(),
-                ex.getClass().getSimpleName(),
-                ex.getCause() == null ? "none" : ex.getCause().getClass().getSimpleName());
-        return response;
+        log.atWarn().addKeyValue("event", "http.request.error").addKeyValue("errorId", errorId)
+                .addKeyValue("status", status.value()).addKeyValue("exception", ex.getClass().getSimpleName())
+                .addKeyValue("cause", ex.getCause() == null ? "none" : ex.getCause().getClass().getSimpleName())
+                .log("HTTP request failed");
+        HttpHeaders responseHeaders = new HttpHeaders();
+        responseHeaders.putAll(response.getHeaders());
+        responseHeaders.set("X-Error-Id", errorId);
+        return new ResponseEntity<>(response.getBody(), responseHeaders, response.getStatusCode());
     }
 }

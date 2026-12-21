@@ -8,7 +8,7 @@ import org.springframework.web.client.RestClient;
 public class OpenRouterConfig {
 
     @Bean
-    public RestClient openRouterRestClient(OpenRouterProperties properties) {
-        return RestClient.builder().baseUrl(properties.baseUrl()).build();
+    public RestClient openRouterRestClient(RestClient.Builder builder, OpenRouterProperties properties) {
+        return builder.baseUrl(properties.baseUrl()).build();
     }
 }

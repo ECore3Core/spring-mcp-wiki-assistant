@@ -8,7 +8,10 @@ import com.example.MCPHost.service.WikiAgentService;
 import com.example.MCPHost.dto.mcp.ToolDescription;
 import com.example.MCPHost.service.WikiMcpService;
 import com.example.MCPHost.harness.ToolPolicy;
+import com.example.MCPHost.observability.WikiTelemetry;
+import com.example.MCPHost.exception.McpUnavailableException;
 import jakarta.validation.Valid;
+import org.slf4j.MDC;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -35,6 +38,7 @@ public class WikiController {
     private final WikiMcpService wiki;
     private final WikiAgentService agent;
     private final ToolPolicy toolPolicy;
+    private final WikiTelemetry telemetry;
 
     @PostMapping("/ask")
     public AskResponse ask(@RequestBody AskRequest request) {
@@ -58,6 +62,24 @@ public class WikiController {
 
     @PostMapping("/articles")
     public ResponseEntity<ToolResult> addArticle(@Valid @RequestBody ArticleCreateRequest request) {
+        return telemetry.observe("wiki.article.create", "add_article", () -> {
+            telemetry.articleAction(MDC.get("proposalId") == null ? "manual_requested" : "confirmation_received");
+            try {
+                ResponseEntity<ToolResult> response = createArticle(request);
+                telemetry.articleAction("created");
+                return response;
+            } catch (McpUnavailableException ex) {
+                telemetry.articleAction(ex.isWriteOutcomeUnknown() ? "outcome_unknown" : "failed");
+                throw ex;
+            } catch (RuntimeException ex) {
+                telemetry.articleAction(ex instanceof ResponseStatusException status
+                        && status.getStatusCode().is4xxClientError() ? "rejected" : "failed");
+                throw ex;
+            }
+        }, response -> "success");
+    }
+
+    private ResponseEntity<ToolResult> createArticle(ArticleCreateRequest request) {
         toolPolicy.checkAllowed("add_article");
         ToolResult result = wiki.addArticle(request);
         if (result.error()) {

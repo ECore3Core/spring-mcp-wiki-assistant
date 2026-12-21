@@ -3,6 +3,8 @@ package com.example.MCPHost.harness;
 import com.example.MCPHost.config.McpResilienceProperties;
 import com.example.MCPHost.exception.McpUnavailableException;
 import com.example.MCPHost.exception.McpUpstreamException;
+import com.example.MCPHost.observability.WikiTelemetry;
+import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.McpHttpClientTransportAuthorizationException;
 import io.modelcontextprotocol.spec.McpError;
@@ -24,13 +26,23 @@ public class McpCallExecutor {
 
     private final McpSyncClient client;
     private final McpResilienceProperties properties;
+    private final WikiTelemetry telemetry;
 
     public <T> T execute(String operation, boolean readOnly, Supplier<T> request) {
+        return telemetry.observe("wiki.mcp.call", telemetry.toolName(operation),
+                () -> executeAttempts(operation, readOnly, request), this::outcome);
+    }
+
+    private <T> T executeAttempts(String operation, boolean readOnly, Supplier<T> request) {
         int attempts = readOnly ? properties.readAttempts() : 1;
         for (int attempt = 1; ; attempt++) {
             try {
-                if (attempt > 1) client.initialize();
-                return request.get();
+                boolean retry = attempt > 1;
+                if (retry) telemetry.retry(operation);
+                return telemetry.observe("wiki.mcp.attempt", telemetry.toolName(operation), () -> {
+                    if (retry) client.initialize();
+                    return request.get();
+                }, this::outcome);
             } catch (RuntimeException ex) {
                 if (!isConnectionFailure(ex)) {
                     if (hasCause(ex, McpError.class)
@@ -44,6 +56,11 @@ public class McpCallExecutor {
                 if (attempt >= attempts) throw new McpUnavailableException(!readOnly, ex);
             }
         }
+    }
+
+    private String outcome(Object result) {
+        return result instanceof McpSchema.CallToolResult toolResult && Boolean.TRUE.equals(toolResult.isError())
+                ? "tool_error" : "success";
     }
 
     private boolean isConnectionFailure(Throwable failure) {
