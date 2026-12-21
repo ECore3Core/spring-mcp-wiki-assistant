@@ -44,6 +44,9 @@
     .send { background: #82adff; color: #10203d; font-weight: 700; }
     .download { background: #31425e; color: #d6e5ff; font-size: 13px; margin-top: 12px; }
     .error { color: #ffb6b6; }
+    .proposal { width: 100%; }
+    .proposal pre { white-space: pre-wrap; max-height: 420px; overflow-y: auto; }
+    .proposal .actions { flex-wrap: wrap; }
   </style>
 </head>
 <body>
@@ -72,6 +75,12 @@
   const form = document.querySelector('#form');
   const input = document.querySelector('#question');
   const send = document.querySelector('#send');
+
+  async function responseError(response) {
+    const problem = await response.json().catch(() => null);
+    const detail = problem?.detail || problem?.message || 'HTTP ' + response.status;
+    return new Error(detail + (problem?.errorId ? ' [errorId: ' + problem.errorId + ']' : ''));
+  }
 
   function addBubble(role, text, downloadable = false) {
     const bubble = document.createElement('div');
@@ -103,6 +112,63 @@
     return bubble;
   }
 
+  function showArticleProposal(article) {
+    const bubble = addBubble('assistant', 'Проверь черновик перед созданием статьи.');
+    bubble.classList.add('proposal');
+    const body = bubble.querySelector('.text');
+    const id = document.createElement('p');
+    id.textContent = 'ID: ' + article.id;
+    const preview = document.createElement('pre');
+    preview.textContent = '# ' + article.title + '\n\n' + article.content;
+    body.append(id, preview);
+
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const confirm = document.createElement('button');
+    confirm.className = 'send';
+    confirm.type = 'button';
+    confirm.textContent = 'Создать статью';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Отменить';
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    actions.append(confirm, cancel);
+    body.append(actions, status);
+
+    cancel.onclick = () => {
+      actions.remove();
+      status.textContent = 'Черновик закрыт. Новая команда записи не отправлена.';
+    };
+    confirm.onclick = async () => {
+      confirm.disabled = true;
+      cancel.disabled = true;
+      status.textContent = 'Сохраняю статью…';
+      try {
+        const response = await fetch('/api/wiki/articles', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(article)
+        });
+        if (!response.ok) {
+          throw await responseError(response);
+        }
+        actions.remove();
+        status.textContent = 'Статья создана. ';
+        const link = document.createElement('a');
+        link.href = '/api/wiki/articles/' + encodeURIComponent(article.id) + '/download';
+        link.textContent = 'Скачать ' + article.title;
+        status.append(link);
+      } catch (error) {
+        status.textContent = error.message + ' Проверь список статей перед повторной попыткой.';
+        status.className = 'error';
+        confirm.disabled = false;
+        cancel.disabled = false;
+      }
+    };
+    bubble.scrollIntoView({behavior: 'smooth', block: 'end'});
+  }
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const question = input.value.trim();
@@ -117,10 +183,13 @@
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({question})
       });
-      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!response.ok) {
+        throw await responseError(response);
+      }
       const data = await response.json();
       pending.remove();
       addBubble('assistant', data.answer, true);
+      if (data.proposedArticle) showArticleProposal(data.proposedArticle);
     } catch (error) {
       pending.querySelector('.text').textContent = 'Не удалось получить ответ: ' + error.message;
       pending.querySelector('.text').classList.add('error');

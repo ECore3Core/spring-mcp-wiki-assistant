@@ -7,6 +7,8 @@ import com.example.MCPHost.dto.wiki.ArticleCreateRequest;
 import com.example.MCPHost.service.WikiAgentService;
 import com.example.MCPHost.dto.mcp.ToolDescription;
 import com.example.MCPHost.service.WikiMcpService;
+import com.example.MCPHost.harness.ToolPolicy;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,6 +34,7 @@ public class WikiController {
 
     private final WikiMcpService wiki;
     private final WikiAgentService agent;
+    private final ToolPolicy toolPolicy;
 
     @PostMapping("/ask")
     public AskResponse ask(@RequestBody AskRequest request) {
@@ -54,7 +57,8 @@ public class WikiController {
     }
 
     @PostMapping("/articles")
-    public ResponseEntity<ToolResult> addArticle(@RequestBody ArticleCreateRequest request) {
+    public ResponseEntity<ToolResult> addArticle(@Valid @RequestBody ArticleCreateRequest request) {
+        toolPolicy.checkAllowed("add_article");
         ToolResult result = wiki.addArticle(request);
         if (result.error()) {
             boolean duplicate = result.content().stream()

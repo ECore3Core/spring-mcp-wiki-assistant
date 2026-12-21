@@ -4,6 +4,7 @@ import com.example.MCPHost.dto.mcp.ToolResult;
 import com.example.MCPHost.dto.wiki.ArticleDocument;
 import com.example.MCPHost.dto.wiki.ArticleCreateRequest;
 import com.example.MCPHost.dto.mcp.ToolDescription;
+import com.example.MCPHost.harness.McpCallExecutor;
 import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.spec.McpSchema;
 import lombok.RequiredArgsConstructor;
@@ -21,9 +22,10 @@ public class WikiMcpService {
 
     private final McpSyncClient client;
     private final ObjectMapper json;
+    private final McpCallExecutor calls;
 
     public List<ToolDescription> listTools() {
-        return client.listTools().tools().stream()
+        return calls.execute("list_tools", true, client::listTools).tools().stream()
                 .map(tool -> new ToolDescription(tool.name(), tool.description(), tool.inputSchema()))
                 .toList();
     }
@@ -96,7 +98,9 @@ public class WikiMcpService {
     }
 
     private ToolResult callTool(String name, Map<String, Object> arguments) {
-        McpSchema.CallToolResult result = client.callTool(new McpSchema.CallToolRequest(name, arguments));
+        boolean readOnly = java.util.Set.of("list_articles", "get_article", "search_articles").contains(name);
+        McpSchema.CallToolResult result = calls.execute(name, readOnly,
+                () -> client.callTool(new McpSchema.CallToolRequest(name, arguments)));
         List<String> texts = result.content().stream()
                 .filter(McpSchema.TextContent.class::isInstance)
                 .map(McpSchema.TextContent.class::cast)

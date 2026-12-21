@@ -7,7 +7,11 @@ import com.example.MCPHost.dto.wiki.AskResponse;
 import com.example.MCPHost.config.OpenRouterProperties;
 import com.example.MCPHost.config.AgentProperties;
 import com.example.MCPHost.harness.AgentRunBudget;
+import com.example.MCPHost.harness.ToolPolicy;
+import com.example.MCPHost.dto.wiki.ArticleCreateRequest;
+import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -18,9 +22,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class WikiAgentService {
 
     private final OpenRouterService openRouter;
@@ -28,13 +34,20 @@ public class WikiAgentService {
     private final ObjectMapper json;
     private final OpenRouterProperties properties;
     private final AgentProperties agentProperties;
+    private final ToolPolicy toolPolicy;
+    private final Validator validator;
 
     public AskResponse ask(String question) {
         if (question == null || question.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Question is required");
         }
         AgentRunBudget budget = new AgentRunBudget(agentProperties);
-        var descriptions = wiki.listTools();
+        String runId = UUID.randomUUID().toString();
+        int round = 0;
+        log.info("Agent run {} started", runId);
+        var descriptions = wiki.listTools().stream()
+                .filter(tool -> toolPolicy.isAllowed(tool.name()))
+                .toList();
         budget.checkTime();
         List<ToolDefinition> tools = descriptions.stream()
                 .map(t -> new ToolDefinition("function",
@@ -50,46 +63,78 @@ public class WikiAgentService {
 
         while (true) {
             budget.beforeModelCall();
+            round++;
+            log.info("Agent run {}: model call {}", runId, round);
             Message reply = openRouter.complete(messages, tools);
             budget.checkTime();
+            log.info("Agent run {}: model call {} returned {} tool calls, text present: {}",
+                    runId, round, reply.toolCalls() == null ? 0 : reply.toolCalls().size(),
+                    reply.content() != null && !reply.content().isBlank());
             if (reply.toolCalls() == null || reply.toolCalls().isEmpty()) {
                 if (reply.content() == null || reply.content().isBlank()) {
+                    log.warn("Agent run {}: model returned neither text nor tool calls", runId);
                     throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Model returned no answer");
                 }
-                return new AskResponse(question, reply.content());
+                return new AskResponse(question, reply.content(), null);
             }
             budget.checkToolBatch(reply.toolCalls().size());
             for (ToolCall call : reply.toolCalls()) {
                 if (call == null || call.id() == null || call.function() == null
                         || call.function().name() == null) {
+                    log.warn("Agent run {}: model returned invalid tool call metadata", runId);
                     throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Invalid tool call");
                 }
             }
             messages.add(reply);
             for (ToolCall call : reply.toolCalls()) {
                 budget.beforeToolCall();
-                String result = execute(call.function(), allowed);
+                ToolExecution result = execute(call.function(), allowed);
                 budget.checkTime();
-                messages.add(Message.toolResult(call.id(), result));
+                if (result.proposedArticle() != null) {
+                    return new AskResponse(question,
+                            "Подготовлен черновик. Проверьте содержимое и подтвердите создание статьи. "
+                                    + "Статья пока не сохранена. За один вопрос предлагается одна статья.",
+                            result.proposedArticle());
+                }
+                messages.add(Message.toolResult(call.id(), result.content()));
             }
         }
     }
 
-    private String execute(ToolCall.Function function, Set<String> allowed) {
-        if (!allowed.contains(function.name())) {
-            return json.writeValueAsString(Map.of("error", "Unknown tool"));
+    private ToolExecution execute(ToolCall.Function function, Set<String> allowed) {
+        if (!allowed.contains(function.name()) || !toolPolicy.isAllowed(function.name())) {
+            return toolError("Tool is unknown or disabled by host policy");
         }
         Map<String, Object> arguments;
         try {
             arguments = json.readValue(function.arguments(), new TypeReference<Map<String, Object>>() {});
             if (arguments == null) throw new IllegalArgumentException("Arguments must be an object");
         } catch (RuntimeException ex) {
-            return json.writeValueAsString(Map.of("error", "Invalid JSON arguments"));
+            return toolError("Invalid JSON arguments");
         }
         try {
-            return json.writeValueAsString(wiki.invoke(function.name(), arguments));
+            if (toolPolicy.requiresConfirmation(function.name())) {
+                if (!arguments.keySet().equals(Set.of("id", "title", "content"))
+                        || arguments.values().stream().anyMatch(value -> !(value instanceof String))) {
+                    return toolError("Expected string id, title and content");
+                }
+                ArticleCreateRequest article = new ArticleCreateRequest((String) arguments.get("id"),
+                        (String) arguments.get("title"), (String) arguments.get("content"));
+                if (!validator.validate(article).isEmpty()) {
+                    return toolError("Invalid article: use a lowercase hyphenated ID, a single-line title and non-empty content");
+                }
+                return new ToolExecution(null, article);
+            }
+            return new ToolExecution(json.writeValueAsString(wiki.invoke(function.name(), arguments)), null);
         } catch (IllegalArgumentException ex) {
-            return json.writeValueAsString(Map.of("error", ex.getMessage()));
+            return toolError(ex.getMessage());
         }
+    }
+
+    private ToolExecution toolError(String message) {
+        return new ToolExecution(json.writeValueAsString(Map.of("error", message)), null);
+    }
+
+    private record ToolExecution(String content, ArticleCreateRequest proposedArticle) {
     }
 }

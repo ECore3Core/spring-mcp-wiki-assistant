@@ -3,10 +3,18 @@ server:
   address: 127.0.0.1
 
 wiki:
+  mcp-resilience:
+    read-attempts: 2
   agent:
     max-model-calls: 5
     max-tool-calls: 10
     max-duration: 120s
+  tool-policy:
+    allowed-tools:
+      - list_articles
+      - get_article
+      - search_articles
+      - add_article
 
 openrouter:
   base-url: https://openrouter.ai/api/v1
@@ -19,10 +27,15 @@ openrouter:
     [Название статьи](/api/wiki/articles/ID/download).
     Используй только ID, полученные из инструментов Wiki.
     Вызывай add_article только если пользователь явно попросил создать или добавить статью.
+    Вызов add_article только подготавливает черновик для подтверждения пользователем.
+    До подтверждения не сообщай, что статья создана или сохранена.
     Не придумывай факты для статей. При недостатке данных сначала задай уточняющий вопрос.
     Если данных недостаточно, сообщи об этом.
 
 spring:
+  mvc:
+    problemdetails:
+      enabled: true
   config:
     import: "optional:file:./.env[.properties]"
   application:

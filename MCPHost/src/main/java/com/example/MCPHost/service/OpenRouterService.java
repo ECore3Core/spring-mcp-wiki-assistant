@@ -9,11 +9,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
+import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
 
 @Service
+@Slf4j
 public class OpenRouterService {
 
     private final RestClient client;
@@ -38,11 +41,19 @@ public class OpenRouterService {
                     .body(ChatResponse.class);
             if (response == null || response.choices() == null || response.choices().isEmpty()
                     || response.choices().getFirst().message() == null) {
+                log.warn("OpenRouter response contains no message");
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "OpenRouter returned no message");
             }
             return response.choices().getFirst().message();
+        } catch (RestClientResponseException ex) {
+            int status = ex.getStatusCode().value();
+            log.warn("OpenRouter request failed: upstream HTTP {}", status);
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "OpenRouter returned HTTP " + status, ex);
         } catch (RestClientException ex) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "OpenRouter request failed", ex);
+            log.warn("OpenRouter request failed: {}", ex.getClass().getSimpleName());
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "OpenRouter transport or response decoding failed", ex);
         }
     }
 
