@@ -2,6 +2,12 @@ server:
   port: 8081
   address: 127.0.0.1
 
+wiki:
+  agent:
+    max-model-calls: 5
+    max-tool-calls: 10
+    max-duration: 120s
+
 openrouter:
   base-url: https://openrouter.ai/api/v1
   api-key: ${OPENROUTER_API_KEY:}
