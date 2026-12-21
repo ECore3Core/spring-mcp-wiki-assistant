@@ -9,12 +9,14 @@ import com.example.MCPHost.config.AgentProperties;
 import com.example.MCPHost.harness.AgentRunBudget;
 import com.example.MCPHost.harness.ToolPolicy;
 import com.example.MCPHost.dto.wiki.ArticleCreateRequest;
+import com.example.MCPHost.dto.harness.ToolExecutionResult;
+import com.example.MCPHost.exception.InvalidModelResponseException;
+import com.example.MCPHost.exception.InvalidQuestionException;
 import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -39,7 +41,7 @@ public class WikiAgentService {
 
     public AskResponse ask(String question) {
         if (question == null || question.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Question is required");
+            throw new InvalidQuestionException();
         }
         AgentRunBudget budget = new AgentRunBudget(agentProperties);
         String runId = UUID.randomUUID().toString();
@@ -73,7 +75,7 @@ public class WikiAgentService {
             if (reply.toolCalls() == null || reply.toolCalls().isEmpty()) {
                 if (reply.content() == null || reply.content().isBlank()) {
                     log.warn("Agent run {}: model returned neither text nor tool calls", runId);
-                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Model returned no answer");
+                    throw new InvalidModelResponseException("Model returned no answer");
                 }
                 return new AskResponse(question, reply.content(), null);
             }
@@ -82,13 +84,13 @@ public class WikiAgentService {
                 if (call == null || call.id() == null || call.function() == null
                         || call.function().name() == null) {
                     log.warn("Agent run {}: model returned invalid tool call metadata", runId);
-                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Invalid tool call");
+                    throw new InvalidModelResponseException("Invalid tool call");
                 }
             }
             messages.add(reply);
             for (ToolCall call : reply.toolCalls()) {
                 budget.beforeToolCall();
-                ToolExecution result = execute(call.function(), allowed);
+                ToolExecutionResult result = execute(call.function(), allowed);
                 budget.checkTime();
                 if (result.proposedArticle() != null) {
                     return new AskResponse(question,
@@ -101,15 +103,18 @@ public class WikiAgentService {
         }
     }
 
-    private ToolExecution execute(ToolCall.Function function, Set<String> allowed) {
+    private ToolExecutionResult execute(ToolCall.Function function, Set<String> allowed) {
         if (!allowed.contains(function.name()) || !toolPolicy.isAllowed(function.name())) {
             return toolError("Tool is unknown or disabled by host policy");
+        }
+        if (function.arguments() == null || function.arguments().isBlank()) {
+            return toolError("Arguments must be a JSON object");
         }
         Map<String, Object> arguments;
         try {
             arguments = json.readValue(function.arguments(), new TypeReference<Map<String, Object>>() {});
-            if (arguments == null) throw new IllegalArgumentException("Arguments must be an object");
-        } catch (RuntimeException ex) {
+            if (arguments == null) return toolError("Arguments must be an object");
+        } catch (JacksonException ex) {
             return toolError("Invalid JSON arguments");
         }
         try {
@@ -123,18 +128,15 @@ public class WikiAgentService {
                 if (!validator.validate(article).isEmpty()) {
                     return toolError("Invalid article: use a lowercase hyphenated ID, a single-line title and non-empty content");
                 }
-                return new ToolExecution(null, article);
+                return new ToolExecutionResult(null, article);
             }
-            return new ToolExecution(json.writeValueAsString(wiki.invoke(function.name(), arguments)), null);
+            return new ToolExecutionResult(json.writeValueAsString(wiki.invoke(function.name(), arguments)), null);
         } catch (IllegalArgumentException ex) {
             return toolError(ex.getMessage());
         }
     }
 
-    private ToolExecution toolError(String message) {
-        return new ToolExecution(json.writeValueAsString(Map.of("error", message)), null);
-    }
-
-    private record ToolExecution(String content, ArticleCreateRequest proposedArticle) {
+    private ToolExecutionResult toolError(String message) {
+        return new ToolExecutionResult(json.writeValueAsString(Map.of("error", message)), null);
     }
 }

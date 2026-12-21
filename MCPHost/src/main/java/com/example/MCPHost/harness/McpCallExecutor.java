@@ -29,8 +29,6 @@ public class McpCallExecutor {
         int attempts = readOnly ? properties.readAttempts() : 1;
         for (int attempt = 1; ; attempt++) {
             try {
-                // The SDK handles invalidation and initialization of a lost session.
-                // Join its initialization before retrying instead of replacing a shared client.
                 if (attempt > 1) client.initialize();
                 return request.get();
             } catch (RuntimeException ex) {
@@ -59,7 +57,6 @@ public class McpCallExecutor {
     }
 
     private boolean hasCause(Throwable failure, Class<? extends Throwable> type) {
-        // Bound traversal in case a library constructs a cyclic cause chain.
         for (int depth = 0; failure != null && depth < 32; depth++, failure = failure.getCause()) {
             if (type.isInstance(failure)) return true;
         }

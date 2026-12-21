@@ -20,6 +20,29 @@ import java.util.UUID;
 @Slf4j
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
+    @ExceptionHandler(AgentLimitExceededException.class)
+    public ResponseEntity<Object> handleAgentLimit(AgentLimitExceededException ex, WebRequest request) {
+        HttpStatus status = ex.getLimitType() == AgentLimitType.DURATION
+                ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY;
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, ex.getMessage());
+        problem.setProperty("code", "AGENT_" + ex.getLimitType().name() + "_LIMIT");
+        return handleExceptionInternal(ex, problem, new HttpHeaders(), status, request);
+    }
+
+    @ExceptionHandler(InvalidModelResponseException.class)
+    public ResponseEntity<Object> handleInvalidModelResponse(InvalidModelResponseException ex, WebRequest request) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_GATEWAY, ex.getMessage());
+        problem.setProperty("code", "INVALID_MODEL_RESPONSE");
+        return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.BAD_GATEWAY, request);
+    }
+
+    @ExceptionHandler(InvalidQuestionException.class)
+    public ResponseEntity<Object> handleInvalidQuestion(InvalidQuestionException ex, WebRequest request) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+        problem.setProperty("code", "INVALID_QUESTION");
+        return handleExceptionInternal(ex, problem, new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
+    }
+
     @ExceptionHandler(McpUnavailableException.class)
     public ResponseEntity<Object> handleMcpUnavailable(McpUnavailableException ex, WebRequest request) {
         String detail = ex.isWriteOutcomeUnknown()
@@ -49,8 +72,6 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @Override
     protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
             HttpStatusCode status, WebRequest request) {
-        // Spring's base handler retains HTTP statuses and details for validation,
-        // malformed JSON, missing parameters and ResponseStatusException.
         ResponseEntity<Object> response = super.handleExceptionInternal(ex, body, headers, status, request);
         if (response == null) return null;
         String errorId = UUID.randomUUID().toString();
